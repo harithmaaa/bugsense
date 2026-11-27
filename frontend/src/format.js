@@ -15,3 +15,7 @@ export function countBySeverity(findings) {
 export function plural(count, word) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
+/** BugSense's own estimate: 100 minus 15 per High, 7 per Medium, 3 per Low (never below 0). */
+export function healthScore(counts) {
+  return Math.max(0, 100 - 15 * counts.High - 7 * counts.Medium - 3 * counts.Low);
+}
