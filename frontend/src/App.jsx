@@ -1,9 +1,11 @@
 import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import { AuthProvider, GuestOnly, RequireAuth } from "./auth.jsx";
 import Layout from "./components/Layout.jsx";
-import ScanPage from "./pages/ScanPage.jsx";
-import ResultsPage from "./pages/ResultsPage.jsx";
-import HistoryPage from "./pages/HistoryPage.jsx";
+import AuthPage from "./pages/AuthPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
+import HistoryPage from "./pages/HistoryPage.jsx";
+import ResultsPage from "./pages/ResultsPage.jsx";
+import ScanPage from "./pages/ScanPage.jsx";
 
 function NotFound() {
   return (
@@ -25,15 +27,25 @@ function NotFound() {
 export default function App() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route element={<Layout />}>
-          <Route path="/" element={<ScanPage />} />
-          <Route path="/scans/:id" element={<ResultsPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="*" element={<NotFound />} />
-        </Route>
-      </Routes>
+      <AuthProvider>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route element={<GuestOnly />}>
+              <Route path="/login" element={<AuthPage mode="login" />} />
+              <Route path="/register" element={<AuthPage mode="register" />} />
+            </Route>
+
+            <Route element={<RequireAuth />}>
+              <Route path="/" element={<ScanPage />} />
+              <Route path="/scans/:id" element={<ResultsPage />} />
+              <Route path="/history" element={<HistoryPage />} />
+              <Route path="/dashboard" element={<DashboardPage />} />
+            </Route>
+
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        </Routes>
+      </AuthProvider>
     </BrowserRouter>
   );
 }

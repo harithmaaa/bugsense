@@ -28,6 +28,7 @@ export default function HistoryPage() {
   const [show, setShow] = useState("all");
   const [page, setPage] = useState(0);
   const [actionError, setActionError] = useState(null);
+  const [confirmId, setConfirmId] = useState(null);
 
   const scans = [...(data ?? [])].sort((a, b) => new Date(b.scanned_at) - new Date(a.scanned_at));
   const total = scans.length;
@@ -53,7 +54,7 @@ export default function HistoryPage() {
   }, [query, show]);
 
   async function remove(scan) {
-    if (!window.confirm(`Delete the scan of "${scan.filename}"? This cannot be undone.`)) return;
+    setConfirmId(null);
     setActionError(null);
     try {
       await deleteScan(scan.scan_id);
@@ -139,9 +140,20 @@ export default function HistoryPage() {
                       <i className="ok">No problems</i>
                     )}
                   </span>
-                  <button type="button" className="row-delete" onClick={() => remove(scan)}>
-                    Delete
-                  </button>
+                  {confirmId === scan.scan_id ? (
+                    <span className="row-confirm">
+                      <button type="button" className="row-delete" onClick={() => remove(scan)}>
+                        Yes, delete
+                      </button>
+                      <button type="button" className="row-cancel" onClick={() => setConfirmId(null)}>
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button type="button" className="row-delete" onClick={() => setConfirmId(scan.scan_id)}>
+                      Delete
+                    </button>
+                  )}
                   <Link className="row-arrow" to={`/scans/${scan.scan_id}`} aria-label={`Open ${scan.filename}`}>
                     <Icon name="chevron" size={16} />
                   </Link>
