@@ -277,7 +277,7 @@ a.recent-row { grid-template-columns: 1fr auto auto; color: inherit; text-decora
 .learning-card code { padding: 1px 5px; border-radius: 4px; background: #0e1c1b; color: #e4ecea; font: 500 10px 'JetBrains Mono', monospace; }
 
 /* ===== History additions ===== */
-.tr.hrow { grid-template-columns: 2fr 1.5fr 1.2fr 70px 25px; }
+.tr.hrow { grid-template-columns: 2fr 1.5fr 1.2fr 170px 25px; }
 a.table-file { text-decoration: none; }
 a.table-file:hover b { color: #63c8c3; }
 .mini-severities i.ok { color: #63c8c3; background: #173533; }
@@ -372,3 +372,122 @@ a.row-arrow { color: inherit; display: grid; place-items: center; }
 .app .fix-label span { color: #b9c9c5; }
 .app .expand { color: #9fb2ae; }
 .app .finding.open { border-color: #3a8f8c; }
+.row-confirm { display: flex; gap: 12px; justify-self: end; }
+.row-cancel { border: 0; background: none; color: #9fb2ae; font: 600 12px 'Manrope', sans-serif; cursor: pointer; }
+.row-cancel:hover { text-decoration: underline; }
+
+/* ===== Accounts ===== */
+.nav-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.user-chip { display: flex; align-items: center; gap: 8px; padding: 0 4px 0 10px; color: #e4ecea; font-size: 14px; }
+.user-chip i { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: #173c3b; color: #63c8c3; font-style: normal; font-weight: 700; font-size: 13px; }
+.auth-page { padding: 70px 0 90px; display: flex; justify-content: center; }
+.auth-card { width: min(440px, 100%); padding: 32px; background: #142321; border: 1px solid #293b39; border-radius: 14px; box-shadow: var(--shadow); }
+.auth-logo { margin-bottom: 22px; }
+.auth-card h1 { font-size: 26px; letter-spacing: -.6px; margin: 8px 0 6px; color: #f1f7f5; }
+.auth-sub { color: #9caca8; font-size: 14px; margin-bottom: 22px; }
+.auth-field { display: block; margin-bottom: 16px; }
+.auth-field > span { display: block; margin-bottom: 6px; color: #c2cfcc; font-size: 13px; font-weight: 600; }
+.auth-field small { display: block; margin-top: 5px; color: #7d8e8a; font-size: 12px; }
+.auth-field input { width: 100%; height: 44px; padding: 0 12px; border: 1px solid #354744; border-radius: 8px; background: #101c1b; color: #e4ecea; font: 500 14px 'Manrope', sans-serif; }
+.auth-field input:focus { outline: none; border-color: #38a5a5; box-shadow: 0 0 0 3px rgba(56,165,165,.2); }
+.auth-password { position: relative; }
+.auth-password input { padding-right: 64px; }
+.auth-password button { position: absolute; right: 6px; top: 6px; height: 32px; padding: 0 10px; border: 0; border-radius: 6px; background: #1c302d; color: #9fc5c3; font: 600 12px 'Manrope', sans-serif; cursor: pointer; }
+.auth-submit { width: 100%; margin-top: 6px; height: 46px; }
+.auth-switch { margin-top: 20px; text-align: center; color: #9caca8; font-size: 14px; }
+.auth-switch a { color: #63c8c3; font-weight: 600; text-decoration: none; }
+.auth-switch a:hover { text-decoration: underline; }
+/* ===== Magnetic background ===== */
+.app {
+  --pointer-x: 50vw;
+  --pointer-y: 45vh;
+  --magnetic-x: 0px;
+  --magnetic-y: 0px;
+  --magnetic-x-reverse: 0px;
+  --magnetic-y-reverse: 0px;
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+}
+.app > main,
+.app > footer { position: relative; z-index: 1; }
+.magnetic-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background:
+    linear-gradient(rgba(11,20,21,.9), rgba(11,20,21,.9)),
+    radial-gradient(circle at 50% 20%, rgba(32,126,124,.12), transparent 38%);
+}
+.magnetic-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(430px circle at var(--pointer-x) var(--pointer-y), rgba(39,178,170,.16), rgba(22,110,108,.07) 38%, transparent 72%);
+  opacity: .9;
+}
+.magnetic-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: .12;
+  background-image: radial-gradient(rgba(111,210,204,.45) .65px, transparent .65px);
+  background-size: 25px 25px;
+  mask-image: linear-gradient(to bottom, black, transparent 82%);
+}
+.magnetic-backdrop i {
+  position: absolute;
+  width: 360px;
+  height: 360px;
+  border-radius: 50%;
+  filter: blur(80px);
+  opacity: .12;
+  background: #27aaa5;
+  left: 12%;
+  top: 20%;
+  transform: translate3d(var(--magnetic-x), var(--magnetic-y), 0);
+  transition: transform 700ms cubic-bezier(.16,1,.3,1);
+  will-change: transform;
+}
+.magnetic-backdrop i + i {
+  width: 440px;
+  height: 440px;
+  left: auto;
+  top: auto;
+  right: 5%;
+  bottom: 3%;
+  opacity: .08;
+  background: #3c7f9c;
+  transform: translate3d(var(--magnetic-x-reverse), var(--magnetic-y-reverse), 0);
+}
+@media (hover: none), (pointer: coarse) {
+  .magnetic-backdrop::before { background: radial-gradient(360px circle at 50% 24%, rgba(39,178,170,.12), transparent 72%); }
+  .magnetic-backdrop i { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .magnetic-backdrop::before { background: radial-gradient(430px circle at 50% 35%, rgba(39,178,170,.12), transparent 72%); }
+  .magnetic-backdrop i { transform: none; transition: none; }
+}
+/* Make widths include padding and border (Tailwind did this before) */
+*, *::before, *::after { box-sizing: border-box; }
+
+/* Login page background */
+.login-particles { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+.login-particles canvas { width: 100% !important; height: 100% !important; }
+.login-ambient {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(650px circle at 50% 43%, rgba(21,104,102,.16), transparent 72%),
+    linear-gradient(rgba(8,19,19,.2), rgba(8,19,19,.76));
+}
+.auth-page { position: relative; z-index: 1; }
+.auth-card {
+  position: relative; z-index: 1;
+  background: rgba(17,36,33,.88);
+  border-color: #29413e;
+  backdrop-filter: blur(15px);
+  box-shadow: 0 26px 65px rgba(0,0,0,.28);
+}
+.app > footer { position: relative; z-index: 1; }
