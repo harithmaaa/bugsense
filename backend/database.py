@@ -2,7 +2,7 @@
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS users (
     name          TEXT NOT NULL,
     email         TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    created_at    TEXT NOT NULL
+    created_at    TEXT NOT NULL,
+    is_admin      INTEGER NOT NULL DEFAULT 0
 );
 
 -- Only a hash of the session token is stored, never the token itself.
@@ -64,6 +65,10 @@ def init_db(db_path):
                 "Stop the server, delete the file bugsense.db, and start it again."
             )
         conn.executescript(SCHEMA)
+        # Databases made before the admin feature have no is_admin column yet.
+        user_columns = [row["name"] for row in conn.execute("PRAGMA table_info(users)")]
+        if "is_admin" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         conn.commit()
 
 
@@ -104,7 +109,7 @@ def get_session_user(db_path, token_hash):
     """The user for a valid, unexpired session token hash, or None."""
     with closing(connect(db_path)) as conn:
         row = conn.execute(
-            "SELECT users.user_id, users.name, users.email FROM sessions "
+            "SELECT users.user_id, users.name, users.email, users.is_admin FROM sessions "
             "JOIN users ON users.user_id = sessions.user_id "
             "WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
             (token_hash, _now()),
@@ -215,4 +220,91 @@ def get_stats(db_path, user_id):
         "total_findings": sum(by_severity.values()),
         "by_severity": by_severity,
         "by_rule": by_rule,
+    }
+
+
+# ---- Admin (totals only, never source code) --------------------------------
+
+
+def set_admin(db_path, email, is_admin=True):
+    """Give or remove admin rights. Returns True if the account exists.
+
+    This is only called from make_admin.py on the server, never from the website.
+    """
+    with closing(connect(db_path)) as conn:
+        cur = conn.execute(
+            "UPDATE users SET is_admin = ? WHERE email = ?",
+            (1 if is_admin else 0, email.strip().lower()),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def get_admin_overview(db_path, days=14):
+    """System-wide totals for the admin dashboard.
+
+    Deliberately has no source code, no file names and no finding text: an admin
+    can see how the system is used, not what people scanned.
+    """
+    today = datetime.now(timezone.utc).date()
+    week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
+    with closing(connect(db_path)) as conn:
+        total_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        new_users = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE created_at >= ?", (week_ago,)
+        ).fetchone()[0]
+        total_scans = conn.execute("SELECT COUNT(*) FROM scans").fetchone()[0]
+        scans_week = conn.execute(
+            "SELECT COUNT(*) FROM scans WHERE scanned_at >= ?", (week_ago,)
+        ).fetchone()[0]
+
+        by_severity = {"High": 0, "Medium": 0, "Low": 0}
+        for row in conn.execute("SELECT severity, COUNT(*) AS n FROM findings GROUP BY severity"):
+            by_severity[row["severity"]] = row["n"]
+
+        by_rule = [
+            {"rule": row["rule_name"], "count": row["n"]}
+            for row in conn.execute(
+                "SELECT rule_name, COUNT(*) AS n FROM findings "
+                "GROUP BY rule_name ORDER BY n DESC, rule_name LIMIT 10"
+            )
+        ]
+
+        per_day = {
+            row["day"]: row["n"]
+            for row in conn.execute(
+                "SELECT substr(scanned_at, 1, 10) AS day, COUNT(*) AS n FROM scans "
+                "WHERE scanned_at >= ? GROUP BY day",
+                ((datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat(),),
+            )
+        }
+        scans_per_day = []
+        for offset in range(days - 1, -1, -1):
+            day = (today - timedelta(days=offset)).isoformat()
+            scans_per_day.append({"date": day, "scans": per_day.get(day, 0)})
+
+        users = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT users.user_id, users.name, users.email, users.created_at, "
+                "users.is_admin, COUNT(scans.scan_id) AS scan_count, "
+                "MAX(scans.scanned_at) AS last_scan "
+                "FROM users LEFT JOIN scans ON scans.user_id = users.user_id "
+                "GROUP BY users.user_id ORDER BY users.user_id"
+            )
+        ]
+
+    total_findings = sum(by_severity.values())
+    return {
+        "generated_at": _now(),
+        "total_users": total_users,
+        "new_users_7d": new_users,
+        "total_scans": total_scans,
+        "scans_7d": scans_week,
+        "total_findings": total_findings,
+        "avg_findings_per_scan": round(total_findings / total_scans, 1) if total_scans else 0,
+        "by_severity": by_severity,
+        "top_rules": by_rule,
+        "scans_per_day": scans_per_day,
+        "users": users,
     }

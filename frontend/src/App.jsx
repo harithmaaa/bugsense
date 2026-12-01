@@ -1,6 +1,7 @@
 import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
-import { AuthProvider, GuestOnly, RequireAuth } from "./auth.jsx";
+import { AuthProvider, GuestOnly, RequireAdmin, RequireAuth } from "./auth.jsx";
 import Layout from "./components/Layout.jsx";
+import AdminPage from "./pages/AdminPage.jsx";
 import AuthPage from "./pages/AuthPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
@@ -40,6 +41,10 @@ export default function App() {
               <Route path="/scans/:id" element={<ResultsPage />} />
               <Route path="/history" element={<HistoryPage />} />
               <Route path="/dashboard" element={<DashboardPage />} />
+
+              <Route element={<RequireAdmin />}>
+                <Route path="/admin" element={<AdminPage />} />
+              </Route>
             </Route>
 
             <Route path="*" element={<NotFound />} />

@@ -14,18 +14,22 @@ The React frontend talks to these endpoints:
     GET    /api/scans/<id>     (login required)
     DELETE /api/scans/<id>     (login required)
     GET    /api/stats          (login required)
+    GET    /api/admin/overview (admin only) totals for all users, never source code
+    GET    /api/admin/report.csv (admin only) the same totals as a CSV download
 
 Logging in sets a session cookie that JavaScript cannot read (HttpOnly).
 """
 
+import csv
 import hashlib
+import io
 import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -102,6 +106,18 @@ def create_app(test_config=None):
 
         return wrapped
 
+    def admin_required(view):
+        """Logged in AND an admin. A normal user gets 403, a visitor gets 401."""
+
+        @wraps(view)
+        @login_required
+        def wrapped(*args, **kwargs):
+            if not g.user["is_admin"]:
+                return error("Admin access is required.", 403)
+            return view(*args, **kwargs)
+
+        return wrapped
+
     # ---- CORS: let the React dev server call this API -------------------
     @app.after_request
     def add_cors_headers(response):
@@ -134,7 +150,12 @@ def create_app(test_config=None):
 
     # ---- Accounts -------------------------------------------------------
     def public_user(user):
-        return {"user_id": user["user_id"], "name": user["name"], "email": user["email"]}
+        return {
+            "user_id": user["user_id"],
+            "name": user["name"],
+            "email": user["email"],
+            "is_admin": bool(user.get("is_admin", 0)),
+        }
 
     @app.post("/api/auth/register")
     def register():
@@ -159,7 +180,7 @@ def create_app(test_config=None):
         user_id = database.create_user(db(), name, email, generate_password_hash(password))
         if user_id is None:
             return error("An account with that email already exists.", 409)
-        response = jsonify({"user": {"user_id": user_id, "name": name, "email": email}})
+        response = jsonify({"user": {"user_id": user_id, "name": name, "email": email, "is_admin": False}})
         response.status_code = 201
         return start_session(user_id, response)
 
@@ -288,6 +309,61 @@ def create_app(test_config=None):
     @login_required
     def stats():
         return jsonify(database.get_stats(db(), g.user["user_id"]))
+
+    # ---- Admin: totals only ---------------------------------------------
+    def csv_safe(value):
+        """Stop a name like =HYPERLINK(...) from running as a formula in Excel."""
+        text = "" if value is None else str(value)
+        return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+    @app.get("/api/admin/overview")
+    @admin_required
+    def admin_overview():
+        return jsonify(database.get_admin_overview(db()))
+
+    @app.get("/api/admin/report.csv")
+    @admin_required
+    def admin_report():
+        o = database.get_admin_overview(db())
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["BugSense system report"])
+        w.writerow(["Generated (UTC)", o["generated_at"]])
+        w.writerow([])
+        w.writerow(["Summary", "Value"])
+        for label, key in [
+            ("Registered users", "total_users"),
+            ("New users (last 7 days)", "new_users_7d"),
+            ("Total scans", "total_scans"),
+            ("Scans (last 7 days)", "scans_7d"),
+            ("Total findings", "total_findings"),
+            ("Average findings per scan", "avg_findings_per_scan"),
+        ]:
+            w.writerow([label, o[key]])
+        w.writerow([])
+        w.writerow(["Findings by severity", "Count"])
+        for level in ("High", "Medium", "Low"):
+            w.writerow([level, o["by_severity"][level]])
+        w.writerow([])
+        w.writerow(["Most common rules", "Count"])
+        for item in o["top_rules"]:
+            w.writerow([csv_safe(item["rule"]), item["count"]])
+        w.writerow([])
+        w.writerow(["Date", "Scans"])
+        for item in o["scans_per_day"]:
+            w.writerow([item["date"], item["scans"]])
+        w.writerow([])
+        w.writerow(["User", "Email", "Joined", "Scans", "Last scan"])
+        for u in o["users"]:
+            w.writerow(
+                [csv_safe(u["name"]), csv_safe(u["email"]), u["created_at"], u["scan_count"], u["last_scan"] or ""]
+            )
+        stamp = o["generated_at"][:10]
+        return Response(
+            out.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="bugsense-report-{stamp}.csv"'},
+        )
 
     return app
 

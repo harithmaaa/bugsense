@@ -21,7 +21,7 @@ def test_register_creates_account_and_logs_in(anon_client):
     assert response.status_code == 201
     user = response.get_json()["user"]
     assert user["email"] == "test@example.com"
-    assert set(user) == {"user_id", "name", "email"}  # no password data comes back
+    assert set(user) == {"user_id", "name", "email", "is_admin"}  # no password data comes back
     assert anon_client.get("/api/auth/me").get_json()["user"]["name"] == "Test User"
 
 

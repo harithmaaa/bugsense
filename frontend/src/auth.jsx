@@ -103,3 +103,10 @@ export function GuestOnly() {
   if (status === "in") return <Navigate to="/" replace />;
   return <Outlet />;
 }
+
+/** Wraps the admin pages. A normal user is sent back to the Scan page. */
+export function RequireAdmin() {
+  const { user } = useAuth();
+  if (!user?.is_admin) return <Navigate to="/" replace />;
+  return <Outlet />;
+}
