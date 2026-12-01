@@ -64,3 +64,33 @@ export const getScan = (id) => request(`/api/scans/${id}`);
 export const listScans = () => request("/api/scans");
 export const deleteScan = (id) => request(`/api/scans/${id}`, { method: "DELETE" });
 export const getStats = () => request("/api/stats");
+
+// ---- Admin (totals only, no source code) ----
+export const getAdminOverview = () => request("/api/admin/overview");
+
+/** Downloads the CSV report. Returns the file name that was saved. */
+export async function downloadAdminReport() {
+  let response;
+  try {
+    response = await fetch(BASE + "/api/admin/report.csv", { credentials: "same-origin" });
+  } catch {
+    throw new ApiError(SERVER_DOWN);
+  }
+  if (!response.ok) {
+    throw new ApiError(
+      response.status === 403 ? "Admin access is required." : `The download failed (error ${response.status}).`,
+      { status: response.status },
+    );
+  }
+  const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "");
+  const name = match ? match[1] : "bugsense-report.csv";
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return name;
+}

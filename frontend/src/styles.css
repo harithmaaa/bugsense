@@ -491,3 +491,10 @@ a.row-arrow { color: inherit; display: grid; place-items: center; }
   box-shadow: 0 26px 65px rgba(0,0,0,.28);
 }
 .app > footer { position: relative; z-index: 1; }
+/* Admin page */
+.admin-table-wrap { overflow-x: auto; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 15px; color: #dbe8e5; }
+.admin-table th { text-align: left; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: #8fb0aa; padding: 10px 14px; border-bottom: 1px solid #293b39; white-space: nowrap; }
+.admin-table td { padding: 13px 14px; border-bottom: 1px solid #22332f; white-space: nowrap; }
+.admin-table tr:last-child td { border-bottom: 0; }
+.admin-tag { margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #7bd4cf; background: rgba(63,192,187,.14); }

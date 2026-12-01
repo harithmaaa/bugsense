@@ -69,6 +69,11 @@ function Header() {
             <NavItem to="/dashboard" active={pathname.startsWith("/dashboard")}>
               Dashboard
             </NavItem>
+            {user.is_admin && (
+              <NavItem to="/admin" active={pathname.startsWith("/admin")}>
+                Admin
+              </NavItem>
+            )}
           </nav>
         )}
 
