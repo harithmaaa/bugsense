@@ -18,19 +18,22 @@ The React frontend talks to these endpoints:
     GET    /api/admin/report.csv (admin only) the same totals as a CSV download
 
 Logging in sets a session cookie that JavaScript cannot read (HttpOnly).
+Too many failed logins or sign-ups from one address get a 429 answer for a while.
 """
 
 import csv
 import hashlib
 import io
+import math
 import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from flask import Flask, Response, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -61,9 +64,27 @@ def create_app(test_config=None):
         ALLOWED_ORIGIN=os.environ.get("ALLOWED_ORIGIN", "http://localhost:5173"),
         # Set COOKIE_SECURE=1 when the site is served over HTTPS.
         COOKIE_SECURE=os.environ.get("COOKIE_SECURE") == "1",
+        # Rate limits. A "window" is how far back failed tries are counted.
+        LOGIN_MAX_FAILS=int(os.environ.get("LOGIN_MAX_FAILS", 5)),  # per email + address
+        LOGIN_IP_MAX_FAILS=int(os.environ.get("LOGIN_IP_MAX_FAILS", 20)),  # per address
+        LOGIN_WINDOW_SECONDS=int(os.environ.get("LOGIN_WINDOW_SECONDS", 15 * 60)),
+        REGISTER_MAX=int(os.environ.get("REGISTER_MAX", 10)),  # sign-ups per address
+        REGISTER_WINDOW_SECONDS=int(os.environ.get("REGISTER_WINDOW_SECONDS", 3600)),
+        # The built React app (npm run build makes frontend/dist). Flask serves it when it exists.
+        FRONTEND_DIST=os.environ.get(
+            "FRONTEND_DIST",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "dist"),
+        ),
+        # How many reverse proxies sit in front of the app (0 when running it directly).
+        PROXY_COUNT=int(os.environ.get("PROXY_COUNT", 0)),
     )
     if test_config:
         app.config.update(test_config)
+
+    if app.config["PROXY_COUNT"] > 0:
+        # Trust X-Forwarded-For only from this many proxies, or anyone could fake an address.
+        n = app.config["PROXY_COUNT"]
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=n, x_proto=n, x_host=n)
 
     database.init_db(app.config["DATABASE"])
 
@@ -72,6 +93,26 @@ def create_app(test_config=None):
 
     def error(message, status):
         return jsonify({"error": message}), status
+
+    # ---- Rate limiting --------------------------------------------------
+    def client_address():
+        return request.remote_addr or "unknown"
+
+    def too_many(kind, key, limit, window):
+        """A 429 response if `key` already has `limit` tries in the window, else None."""
+        tries = database.recent_attempts(db(), kind, key, window)
+        if len(tries) < limit:
+            return None
+        # The block lifts when the oldest counted try falls out of the window.
+        free_at = tries[-limit] + timedelta(seconds=window)
+        wait = max(1, math.ceil((free_at - datetime.now(timezone.utc)).total_seconds()))
+        minutes = math.ceil(wait / 60)
+        response, status = error(
+            f"Too many attempts. Please try again in {minutes} minute{'s' if minutes != 1 else ''}.",
+            429,
+        )
+        response.headers["Retry-After"] = str(wait)
+        return response, status
 
     # ---- Login sessions -------------------------------------------------
     def hash_token(token):
@@ -132,6 +173,15 @@ def create_app(test_config=None):
         if request.method == "OPTIONS":
             return "", 204
 
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        if app.config["COOKIE_SECURE"]:  # only meaningful when the site is on HTTPS
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        return response
+
     # ---- Errors always come back as JSON --------------------------------
     @app.errorhandler(HTTPException)
     def handle_http_error(exc):
@@ -168,6 +218,14 @@ def create_app(test_config=None):
         if not all(isinstance(v, str) for v in (name, email, password)):
             return error("Name, email and password are all required.", 400)
 
+        # Every sign-up try counts, so one address cannot create accounts in bulk.
+        blocked = too_many(
+            "register_ip", client_address(), app.config["REGISTER_MAX"], app.config["REGISTER_WINDOW_SECONDS"]
+        )
+        if blocked:
+            return blocked
+        database.record_attempt(db(), "register_ip", client_address())
+
         name = name.strip()
         email = email.strip().lower()
         if not 1 <= len(name) <= 60:
@@ -194,11 +252,27 @@ def create_app(test_config=None):
         if not isinstance(email, str) or not isinstance(password, str):
             return error("Email and password are required.", 400)
 
-        user = database.get_user_by_email(db(), email.strip().lower())
+        email = email.strip().lower()
+        address = client_address()
+        pair_key = f"{email}|{address}"
+        window = app.config["LOGIN_WINDOW_SECONDS"]
+
+        # Checked before the password, and the same for known and unknown emails,
+        # so the block does not reveal whether an account exists.
+        blocked = too_many("login_pair", pair_key, app.config["LOGIN_MAX_FAILS"], window) or too_many(
+            "login_ip", address, app.config["LOGIN_IP_MAX_FAILS"], window
+        )
+        if blocked:
+            return blocked
+
+        user = database.get_user_by_email(db(), email)
         hash_to_check = user["password_hash"] if user else DUMMY_HASH
         password_ok = check_password_hash(hash_to_check, password)
         if user is None or not password_ok:
+            database.record_attempt(db(), "login_pair", pair_key)
+            database.record_attempt(db(), "login_ip", address)
             return error("Incorrect email or password.", 401)
+        database.clear_attempts(db(), "login_pair", pair_key)
         return start_session(user["user_id"], jsonify({"user": public_user(user)}))
 
     @app.post("/api/auth/logout")
@@ -365,8 +439,30 @@ def create_app(test_config=None):
             headers={"Content-Disposition": f'attachment; filename="bugsense-report-{stamp}.csv"'},
         )
 
+    # ---- The React app (production) --------------------------------------
+    # In development Vite serves the pages. In production this serves the built files,
+    # so the website and the API share one address and the login cookie just works.
+    @app.get("/", defaults={"path": ""})
+    @app.get("/<path:path>")
+    def frontend(path):
+        dist = os.path.abspath(app.config["FRONTEND_DIST"])
+        if path.startswith("api/") or not os.path.isfile(os.path.join(dist, "index.html")):
+            return error("Not found.", 404)
+        full = os.path.abspath(os.path.join(dist, path))
+        if path and full.startswith(dist + os.sep) and os.path.isfile(full):
+            response = send_from_directory(dist, path)
+            if path.startswith("assets/"):  # file names contain a hash, so cache for a year
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            return response
+        # Any other address (/history, /admin ...) is a React Router page.
+        response = send_from_directory(dist, "index.html")
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
     return app
 
 
 if __name__ == "__main__":
-    create_app().run(debug=True, port=5000)
+    # Debug mode shows code and allows running commands from the browser, so it is OFF
+    # unless you ask for it:  set FLASK_DEBUG=1  (PowerShell: $env:FLASK_DEBUG="1")
+    create_app().run(debug=os.environ.get("FLASK_DEBUG") == "1", port=5000)

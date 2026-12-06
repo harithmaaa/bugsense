@@ -40,6 +40,15 @@ CREATE TABLE IF NOT EXISTS findings (
     suggestion  TEXT    NOT NULL
 );
 
+-- One row per failed login or sign-up try. Used only to slow down guessing.
+CREATE TABLE IF NOT EXISTS auth_attempts (
+    attempt_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL,
+    key          TEXT NOT NULL,
+    attempted_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attempts ON auth_attempts(kind, key, attempted_at);
 CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS idx_scans_user ON scans(user_id);
 """
@@ -308,3 +317,38 @@ def get_admin_overview(db_path, days=14):
         "scans_per_day": scans_per_day,
         "users": users,
     }
+
+
+# ---- Rate limiting (slows down password guessing and sign-up spam) ----------
+
+
+def record_attempt(db_path, kind, key, at=None):
+    """Remember one try. Rows older than a day are removed to keep the table small."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+    with closing(connect(db_path)) as conn:
+        conn.execute("DELETE FROM auth_attempts WHERE attempted_at < ?", (cutoff,))
+        conn.execute(
+            "INSERT INTO auth_attempts (kind, key, attempted_at) VALUES (?, ?, ?)",
+            (kind, key, at or _now()),
+        )
+        conn.commit()
+
+
+def recent_attempts(db_path, kind, key, window_seconds):
+    """Timestamps (oldest first) of tries inside the window, as datetimes."""
+    since = (datetime.now(timezone.utc) - timedelta(seconds=window_seconds)).isoformat(
+        timespec="seconds"
+    )
+    with closing(connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT attempted_at FROM auth_attempts "
+            "WHERE kind = ? AND key = ? AND attempted_at >= ? ORDER BY attempted_at",
+            (kind, key, since),
+        ).fetchall()
+    return [datetime.fromisoformat(r["attempted_at"]) for r in rows]
+
+
+def clear_attempts(db_path, kind, key):
+    with closing(connect(db_path)) as conn:
+        conn.execute("DELETE FROM auth_attempts WHERE kind = ? AND key = ?", (kind, key))
+        conn.commit()
