@@ -1,10 +1,32 @@
-"""SQLite storage for users, sessions, scans and findings (standard library only)."""
+"""Storage for users, sessions, scans and findings.
 
+Two databases are supported with the same code:
+  * SQLite (default): one file next to the app. Nothing to install or set up.
+  * MySQL: set DATABASE_URL, for example
+        mysql://user:password@host:3306/bugsense
+    Add ?ssl=true to encrypt the connection (needed by most hosted databases), and
+    &ssl_ca=/path/to/ca.pem if the provider gives you its own certificate file.
+
+Every function takes `target`: a SQLite file path or a mysql:// address.
+"""
+
+import json
 import sqlite3
+import ssl as ssl_module
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, unquote, urlparse
 
-SCHEMA = """
+try:  # only needed when MySQL is used
+    import pymysql
+    import pymysql.cursors
+
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError, pymysql.err.IntegrityError)
+except ImportError:  # pragma: no cover
+    pymysql = None
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
+SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL,
@@ -44,21 +66,150 @@ CREATE TABLE IF NOT EXISTS findings (
 CREATE TABLE IF NOT EXISTS auth_attempts (
     attempt_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     kind         TEXT NOT NULL,
-    key          TEXT NOT NULL,
+    `key`        TEXT NOT NULL,
     attempted_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_attempts ON auth_attempts(kind, key, attempted_at);
+-- The AI's second opinion on a scan. Saved so a repeat click costs nothing.
+CREATE TABLE IF NOT EXISTS ai_reviews (
+    scan_id    INTEGER PRIMARY KEY REFERENCES scans(scan_id) ON DELETE CASCADE,
+    model      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    findings   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attempts ON auth_attempts(kind, `key`, attempted_at);
 CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS idx_scans_user ON scans(user_id);
 """
 
 
-def connect(db_path):
-    conn = sqlite3.connect(db_path)
+
+# MySQL needs its own spelling: AUTO_INCREMENT, sized VARCHARs for indexed columns, LONGTEXT for
+# big text (a TEXT column holds only 64 KB, but uploads can be 1 MB), and no "IF NOT EXISTS" on
+# indexes. Dates are ISO text in both databases, so the two behave the same.
+MYSQL_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS users (
+        user_id       INT AUTO_INCREMENT PRIMARY KEY,
+        name          VARCHAR(255) NOT NULL,
+        email         VARCHAR(254) NOT NULL UNIQUE,
+        password_hash VARCHAR(255) NOT NULL,
+        created_at    VARCHAR(40)  NOT NULL,
+        is_admin      TINYINT      NOT NULL DEFAULT 0
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS sessions (
+        token_hash VARCHAR(64) PRIMARY KEY,
+        user_id    INT NOT NULL,
+        expires_at VARCHAR(40) NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS scans (
+        scan_id        INT AUTO_INCREMENT PRIMARY KEY,
+        user_id        INT NOT NULL,
+        filename       TEXT NOT NULL,
+        scanned_at     VARCHAR(40) NOT NULL,
+        total_findings INT NOT NULL,
+        source_code    LONGTEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS findings (
+        finding_id  INT AUTO_INCREMENT PRIMARY KEY,
+        scan_id     INT NOT NULL,
+        line_number INT NOT NULL,
+        rule_name   VARCHAR(100) NOT NULL,
+        severity    VARCHAR(20)  NOT NULL,
+        message     TEXT NOT NULL,
+        suggestion  TEXT NOT NULL,
+        FOREIGN KEY (scan_id) REFERENCES scans(scan_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS auth_attempts (
+        attempt_id   INT AUTO_INCREMENT PRIMARY KEY,
+        kind         VARCHAR(32)  NOT NULL,
+        `key`        VARCHAR(320) NOT NULL,
+        attempted_at VARCHAR(40)  NOT NULL,
+        INDEX idx_attempts (kind, `key`, attempted_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS ai_reviews (
+        scan_id    INT PRIMARY KEY,
+        model      VARCHAR(100) NOT NULL,
+        created_at VARCHAR(40)  NOT NULL,
+        findings   LONGTEXT     NOT NULL,
+        FOREIGN KEY (scan_id) REFERENCES scans(scan_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+]
+MYSQL_TABLES_DROP_ORDER = ["ai_reviews", "findings", "auth_attempts", "sessions", "scans", "users"]
+
+
+def is_mysql(target):
+    return str(target).startswith(("mysql://", "mysql+pymysql://"))
+
+
+class Connection:
+    """Gives SQLite and MySQL the same small interface.
+
+    SQL is written once with ? placeholders. For MySQL they are turned into %s.
+    Rows can be read by column name (row["email"]) in both.
+    """
+
+    def __init__(self, raw, mysql):
+        self.raw, self.mysql = raw, mysql
+
+    def _sql(self, sql):
+        return sql.replace("%", "%%").replace("?", "%s") if self.mysql else sql
+
+    def execute(self, sql, params=()):
+        if self.mysql:
+            cur = self.raw.cursor()
+            cur.execute(self._sql(sql), params)
+            return cur
+        return self.raw.execute(sql, params)
+
+    def executemany(self, sql, rows):
+        rows = list(rows)
+        if not rows:
+            return
+        if self.mysql:
+            self.raw.cursor().executemany(self._sql(sql), rows)
+        else:
+            self.raw.executemany(sql, rows)
+
+    def commit(self):
+        self.raw.commit()
+
+    def close(self):
+        self.raw.close()
+
+
+def _mysql_connect(target):
+    if pymysql is None:
+        raise RuntimeError("MySQL needs the pymysql package: pip install pymysql cryptography")
+    url = urlparse(target.replace("mysql+pymysql://", "mysql://", 1))
+    query = parse_qs(url.query)
+    options = {
+        "host": url.hostname or "localhost",
+        "port": url.port or 3306,
+        "user": unquote(url.username or ""),
+        "password": unquote(url.password or ""),
+        "database": url.path.lstrip("/"),
+        "charset": "utf8mb4",
+        "cursorclass": pymysql.cursors.DictCursor,
+        "connect_timeout": 10,
+        "autocommit": False,
+    }
+    wants_tls = query.get("ssl", ["false"])[0].lower() in ("1", "true", "required") or "ssl_ca" in query
+    if wants_tls:
+        # Checks the certificate and the host name, so nobody can pose as the database.
+        options["ssl"] = ssl_module.create_default_context(cafile=query.get("ssl_ca", [None])[0])
+    return pymysql.connect(**options)
+
+
+def connect(target):
+    if is_mysql(target):
+        return Connection(_mysql_connect(target), True)
+    conn = sqlite3.connect(target)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    return Connection(conn, False)
 
 
 def _now():
@@ -67,17 +218,34 @@ def _now():
 
 def init_db(db_path):
     with closing(connect(db_path)) as conn:
+        if conn.mysql:
+            for statement in MYSQL_SCHEMA:
+                conn.execute(statement)
+            conn.commit()
+            return
         columns = [row["name"] for row in conn.execute("PRAGMA table_info(scans)")]
         if columns and "user_id" not in columns:
             raise RuntimeError(
                 "bugsense.db was created by an older version that had no user accounts. "
                 "Stop the server, delete the file bugsense.db, and start it again."
             )
-        conn.executescript(SCHEMA)
+        conn.raw.executescript(SQLITE_SCHEMA)
         # Databases made before the admin feature have no is_admin column yet.
         user_columns = [row["name"] for row in conn.execute("PRAGMA table_info(users)")]
         if "is_admin" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
+
+
+def reset_database(target):
+    """Empty a MySQL database completely. Used by the tests only. (A SQLite test starts from a new file.)"""
+    if not is_mysql(target):
+        return
+    with closing(connect(target)) as conn:
+        conn.execute("SET FOREIGN_KEY_CHECKS = 0")
+        for table in MYSQL_TABLES_DROP_ORDER:
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.execute("SET FOREIGN_KEY_CHECKS = 1")
         conn.commit()
 
 
@@ -93,7 +261,7 @@ def create_user(db_path, name, email, password_hash):
                 (name, email, password_hash, _now()),
             )
             conn.commit()
-        except sqlite3.IntegrityError:
+        except INTEGRITY_ERRORS:
             return None
         return cur.lastrowid
 
@@ -206,8 +374,8 @@ def get_stats(db_path, user_id):
     """Totals across the user's saved scans, for the dashboard."""
     with closing(connect(db_path)) as conn:
         total_scans = conn.execute(
-            "SELECT COUNT(*) FROM scans WHERE user_id = ?", (user_id,)
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS n FROM scans WHERE user_id = ?", (user_id,)
+        ).fetchone()["n"]
         by_severity = {"High": 0, "Medium": 0, "Low": 0}
         owned = "SELECT scan_id FROM scans WHERE user_id = ?"
         for row in conn.execute(
@@ -258,14 +426,14 @@ def get_admin_overview(db_path, days=14):
     today = datetime.now(timezone.utc).date()
     week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
     with closing(connect(db_path)) as conn:
-        total_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        total_users = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
         new_users = conn.execute(
-            "SELECT COUNT(*) FROM users WHERE created_at >= ?", (week_ago,)
-        ).fetchone()[0]
-        total_scans = conn.execute("SELECT COUNT(*) FROM scans").fetchone()[0]
+            "SELECT COUNT(*) AS n FROM users WHERE created_at >= ?", (week_ago,)
+        ).fetchone()["n"]
+        total_scans = conn.execute("SELECT COUNT(*) AS n FROM scans").fetchone()["n"]
         scans_week = conn.execute(
-            "SELECT COUNT(*) FROM scans WHERE scanned_at >= ?", (week_ago,)
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS n FROM scans WHERE scanned_at >= ?", (week_ago,)
+        ).fetchone()["n"]
 
         by_severity = {"High": 0, "Medium": 0, "Low": 0}
         for row in conn.execute("SELECT severity, COUNT(*) AS n FROM findings GROUP BY severity"):
@@ -299,7 +467,8 @@ def get_admin_overview(db_path, days=14):
                 "users.is_admin, COUNT(scans.scan_id) AS scan_count, "
                 "MAX(scans.scanned_at) AS last_scan "
                 "FROM users LEFT JOIN scans ON scans.user_id = users.user_id "
-                "GROUP BY users.user_id ORDER BY users.user_id"
+                "GROUP BY users.user_id, users.name, users.email, users.created_at, users.is_admin "
+                "ORDER BY users.user_id"
             )
         ]
 
@@ -328,7 +497,7 @@ def record_attempt(db_path, kind, key, at=None):
     with closing(connect(db_path)) as conn:
         conn.execute("DELETE FROM auth_attempts WHERE attempted_at < ?", (cutoff,))
         conn.execute(
-            "INSERT INTO auth_attempts (kind, key, attempted_at) VALUES (?, ?, ?)",
+            "INSERT INTO auth_attempts (kind, `key`, attempted_at) VALUES (?, ?, ?)",
             (kind, key, at or _now()),
         )
         conn.commit()
@@ -342,7 +511,7 @@ def recent_attempts(db_path, kind, key, window_seconds):
     with closing(connect(db_path)) as conn:
         rows = conn.execute(
             "SELECT attempted_at FROM auth_attempts "
-            "WHERE kind = ? AND key = ? AND attempted_at >= ? ORDER BY attempted_at",
+            "WHERE kind = ? AND `key` = ? AND attempted_at >= ? ORDER BY attempted_at",
             (kind, key, since),
         ).fetchall()
     return [datetime.fromisoformat(r["attempted_at"]) for r in rows]
@@ -350,5 +519,29 @@ def recent_attempts(db_path, kind, key, window_seconds):
 
 def clear_attempts(db_path, kind, key):
     with closing(connect(db_path)) as conn:
-        conn.execute("DELETE FROM auth_attempts WHERE kind = ? AND key = ?", (kind, key))
+        conn.execute("DELETE FROM auth_attempts WHERE kind = ? AND `key` = ?", (kind, key))
         conn.commit()
+
+
+# ---- AI reviews ------------------------------------------------------------
+
+
+def save_ai_review(db_path, scan_id, model, findings):
+    with closing(connect(db_path)) as conn:
+        conn.execute(
+            "REPLACE INTO ai_reviews (scan_id, model, created_at, findings) "
+            "VALUES (?, ?, ?, ?)",
+            (scan_id, model, _now(), json.dumps(findings)),
+        )
+        conn.commit()
+
+
+def get_ai_review(db_path, scan_id):
+    """The saved review for a scan, or None. Check the scan's owner before calling this."""
+    with closing(connect(db_path)) as conn:
+        row = conn.execute(
+            "SELECT model, created_at, findings FROM ai_reviews WHERE scan_id = ?", (scan_id,)
+        ).fetchone()
+    if row is None:
+        return None
+    return {"model": row["model"], "created_at": row["created_at"], "findings": json.loads(row["findings"])}

@@ -1,6 +1,7 @@
 import pytest
 
 import database
+from dbtarget import new_target
 from app import create_app
 
 USER_A = {"name": "Test User", "email": "test@example.com", "password": "correct horse"}
@@ -10,7 +11,7 @@ USER_B = {"name": "Other User", "email": "other@example.com", "password": "batte
 @pytest.fixture
 def app(tmp_path):
     """An app with its own empty database for every test."""
-    return create_app({"TESTING": True, "DATABASE": str(tmp_path / "test.db")})
+    return create_app({"TESTING": True, "DATABASE": new_target(tmp_path, "test.db")})
 
 
 @pytest.fixture

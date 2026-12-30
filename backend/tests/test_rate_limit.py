@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import database
 from app import create_app
+from dbtarget import new_target, sqlite_only
 
 GOOD = {"email": "test@example.com", "password": "correct horse"}
 
@@ -15,7 +16,7 @@ def good(client):
 
 
 def make_app(tmp_path, **config):
-    app = create_app({"TESTING": True, "DATABASE": str(tmp_path / "t.db"), **config})
+    app = create_app({"TESTING": True, "DATABASE": new_target(tmp_path), **config})
     return app
 
 
@@ -166,6 +167,7 @@ def test_forwarded_header_used_when_behind_a_proxy(tmp_path):
 # ---- Old databases --------------------------------------------------------
 
 
+@sqlite_only
 def test_attempts_table_added_to_existing_database(tmp_path):
     import sqlite3
 

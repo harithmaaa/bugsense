@@ -3,6 +3,7 @@
     python make_admin.py you@example.com            (make admin)
     python make_admin.py you@example.com --remove   (take admin away)
 
+For a MySQL site, set DATABASE_URL first (PowerShell: $env:DATABASE_URL="mysql://...").
 There is deliberately no way to do this from the website.
 """
 
@@ -11,7 +12,8 @@ import sys
 
 import database
 
-DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bugsense.db")
+# Same database the website uses: DATABASE_URL if it is set (MySQL), otherwise the SQLite file.
+DB = os.environ.get("DATABASE_URL") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "bugsense.db")
 
 
 def main():

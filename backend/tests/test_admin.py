@@ -4,6 +4,7 @@ import json
 import sqlite3
 
 import database
+from dbtarget import sqlite_only
 
 SECRET_CODE = 'API_KEY_MARKER = "do-not-leak-me"\npassword = "hunter2hunter2"\n'
 ADMIN_URLS = ["/api/admin/overview", "/api/admin/report.csv"]
@@ -150,6 +151,7 @@ def test_report_blocks_spreadsheet_formulas(app, anon_client, admin_client):
 # ---- Existing databases --------------------------------------------------
 
 
+@sqlite_only
 def test_old_database_without_is_admin_is_upgraded(tmp_path):
     path = str(tmp_path / "old.db")
     conn = sqlite3.connect(path)

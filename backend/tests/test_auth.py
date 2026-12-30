@@ -1,6 +1,8 @@
 """Tests for accounts, login sessions and keeping each user's scans private."""
 
-import sqlite3
+from contextlib import closing
+
+import database
 
 import pytest
 
@@ -65,11 +67,10 @@ def test_duplicate_email_is_rejected_even_with_different_case(anon_client, app):
 
 def test_password_is_stored_hashed_never_as_plain_text(anon_client, app):
     anon_client.post("/api/auth/register", json=USER_A)
-    row = sqlite3.connect(app.config["DATABASE"]).execute(
-        "SELECT password_hash FROM users"
-    ).fetchone()
-    assert USER_A["password"] not in row[0]
-    assert row[0].startswith(("scrypt:", "pbkdf2:"))
+    with closing(database.connect(app.config["DATABASE"])) as conn:
+        row = conn.execute("SELECT password_hash FROM users").fetchone()
+    assert USER_A["password"] not in row["password_hash"]
+    assert row["password_hash"].startswith(("scrypt:", "pbkdf2:"))
 
 
 # ---- Logging in and out ---------------------------------------------------
@@ -121,17 +122,16 @@ def test_logout_ends_the_session_and_the_old_cookie_stops_working(anon_client, a
 def test_the_database_keeps_only_a_hash_of_the_session_token(anon_client, app):
     anon_client.post("/api/auth/register", json=USER_A)
     token = anon_client.get_cookie("bugsense_session").value
-    stored = sqlite3.connect(app.config["DATABASE"]).execute(
-        "SELECT token_hash FROM sessions"
-    ).fetchone()[0]
+    with closing(database.connect(app.config["DATABASE"])) as conn:
+        stored = conn.execute("SELECT token_hash FROM sessions").fetchone()["token_hash"]
     assert stored != token
 
 
 def test_expired_session_is_rejected(anon_client, app):
     anon_client.post("/api/auth/register", json=USER_A)
-    conn = sqlite3.connect(app.config["DATABASE"])
-    conn.execute("UPDATE sessions SET expires_at = '2000-01-01T00:00:00+00:00'")
-    conn.commit()
+    with closing(database.connect(app.config["DATABASE"])) as conn:
+        conn.execute("UPDATE sessions SET expires_at = '2000-01-01T00:00:00+00:00'")
+        conn.commit()
     assert anon_client.get("/api/auth/me").status_code == 401
 
 

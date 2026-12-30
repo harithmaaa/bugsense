@@ -1,4 +1,5 @@
 from app import create_app
+from dbtarget import new_target
 
 
 def make(tmp_path, with_build=True):
@@ -8,7 +9,7 @@ def make(tmp_path, with_build=True):
         (dist / "index.html").write_text("<!doctype html><title>BugSense</title>")
         (dist / "assets" / "app-123.js").write_text("console.log(1)")
     (tmp_path / "secret.txt").write_text("outside the build folder")
-    return create_app({"TESTING": True, "DATABASE": str(tmp_path / "t.db"), "FRONTEND_DIST": str(dist)}).test_client()
+    return create_app({"TESTING": True, "DATABASE": new_target(tmp_path), "FRONTEND_DIST": str(dist)}).test_client()
 
 
 def test_home_and_react_routes_return_the_app(tmp_path):

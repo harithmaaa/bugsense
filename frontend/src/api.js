@@ -65,6 +65,11 @@ export const listScans = () => request("/api/scans");
 export const deleteScan = (id) => request(`/api/scans/${id}`, { method: "DELETE" });
 export const getStats = () => request("/api/stats");
 
+// ---- AI review (optional second opinion, Google Gemini) ----
+export const getAiStatus = () => request("/api/ai/status");
+export const getAiReview = (id) => request(`/api/scans/${id}/ai-review`);
+export const runAiReview = (id) => request(`/api/scans/${id}/ai-review`, { method: "POST" });
+
 // ---- Admin (totals only, no source code) ----
 export const getAdminOverview = () => request("/api/admin/overview");
 

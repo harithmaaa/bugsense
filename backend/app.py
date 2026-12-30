@@ -37,6 +37,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
+import ai_review
 import database
 from analyzer import analyze
 from analyzer.rules import ALL_RULES
@@ -58,7 +59,9 @@ DUMMY_HASH = generate_password_hash("not-a-real-password")
 def create_app(test_config=None):
     app = Flask(__name__)
     app.config.update(
-        DATABASE=os.path.join(os.path.dirname(os.path.abspath(__file__)), "bugsense.db"),
+        # A SQLite file by default. Set DATABASE_URL=mysql://user:password@host:3306/name to use MySQL.
+        DATABASE=os.environ.get("DATABASE_URL")
+        or os.path.join(os.path.dirname(os.path.abspath(__file__)), "bugsense.db"),
         MAX_CONTENT_LENGTH=MAX_UPLOAD_BYTES,
         # Address of the React dev server (Vite uses 5173 by default).
         ALLOWED_ORIGIN=os.environ.get("ALLOWED_ORIGIN", "http://localhost:5173"),
@@ -75,6 +78,12 @@ def create_app(test_config=None):
             "FRONTEND_DIST",
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "dist"),
         ),
+        # AI review (optional). Without a key the feature is switched off.
+        GEMINI_API_KEY=os.environ.get("GEMINI_API_KEY", ""),
+        GEMINI_MODEL=os.environ.get("GEMINI_MODEL", "gemini-flash-latest"),
+        AI_DAILY_LIMIT=int(os.environ.get("AI_DAILY_LIMIT", 10)),  # per user, per 24 hours
+        AI_MAX_CHARS=int(os.environ.get("AI_MAX_CHARS", 20000)),  # longest code sent to the AI
+        AI_REVIEW_FUNC=ai_review.review_code,  # replaced in tests
         # How many reverse proxies sit in front of the app (0 when running it directly).
         PROXY_COUNT=int(os.environ.get("PROXY_COUNT", 0)),
     )
@@ -378,6 +387,59 @@ def create_app(test_config=None):
         if not database.delete_scan(db(), g.user["user_id"], scan_id):
             return error("Scan not found.", 404)
         return "", 204
+
+    # ---- AI review (optional second opinion) ------------------------------
+    @app.get("/api/ai/status")
+    @login_required
+    def ai_status():
+        return jsonify(
+            {
+                "enabled": bool(app.config["GEMINI_API_KEY"]),
+                "daily_limit": app.config["AI_DAILY_LIMIT"],
+                "max_chars": app.config["AI_MAX_CHARS"],
+            }
+        )
+
+    @app.get("/api/scans/<int:scan_id>/ai-review")
+    @login_required
+    def ai_review_get(scan_id):
+        if database.get_scan(db(), g.user["user_id"], scan_id) is None:
+            return error("Scan not found.", 404)
+        return jsonify({"review": database.get_ai_review(db(), scan_id)})
+
+    @app.post("/api/scans/<int:scan_id>/ai-review")
+    @login_required
+    def ai_review_run(scan_id):
+        if not app.config["GEMINI_API_KEY"]:
+            return error("AI review is not switched on for this site.", 503)
+        # Only the owner's own saved code is ever sent, never text from the request.
+        scan = database.get_scan(db(), g.user["user_id"], scan_id)
+        if scan is None:
+            return error("Scan not found.", 404)
+
+        saved = database.get_ai_review(db(), scan_id)
+        if saved is not None:  # already done: no new request, no cost
+            return jsonify({"review": saved})
+
+        code = scan["source_code"]
+        if len(code) > app.config["AI_MAX_CHARS"]:
+            return error(
+                f"This code is too long for AI review (limit {app.config['AI_MAX_CHARS']:,} characters).", 413
+            )
+        limit = app.config["AI_DAILY_LIMIT"]
+        used = database.recent_attempts(db(), "ai_review", str(g.user["user_id"]), 24 * 3600)
+        if len(used) >= limit:
+            return error(f"You have used your {limit} AI reviews for today. Try again tomorrow.", 429)
+
+        try:
+            findings = app.config["AI_REVIEW_FUNC"](
+                code, api_key=app.config["GEMINI_API_KEY"], model=app.config["GEMINI_MODEL"]
+            )
+        except ai_review.AiReviewError as exc:
+            return error(str(exc), 502)
+        database.record_attempt(db(), "ai_review", str(g.user["user_id"]))  # only successes count
+        database.save_ai_review(db(), scan_id, app.config["GEMINI_MODEL"], findings)
+        return jsonify({"review": database.get_ai_review(db(), scan_id)})
 
     @app.get("/api/stats")
     @login_required
